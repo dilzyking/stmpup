@@ -962,7 +962,7 @@ html[data-theme="light"] .stage-tag {
 
 <script>
 
-const DATA_URL = "https://raw.githubusercontent.com/drmlive/fancode-live-events/refs/heads/main/fancode.json";
+const DATA_URL = "https://sportlink-fancode10.pages.dev/fan.json";
 
 /* ================================
    ELEMENTS & VARS
@@ -1064,6 +1064,55 @@ function showError(message){
 }
 
 /* ================================
+   Normalize a Sportlink match object so the rest of the
+   player code can keep using one predictable shape.
+================================ */
+function normalizeMatch(m){
+    if(!m || typeof m !== "object") return null;
+
+    let streamUrl = (m.streams && m.streams.primary) ? m.streams.primary : "";
+    if(!streamUrl && m.auto_streams && typeof m.auto_streams === "object"){
+        const langs = Object.keys(m.auto_streams);
+        for(let i=0;i<langs.length;i++){
+            const s = m.auto_streams[langs[i]] && m.auto_streams[langs[i]].streams;
+            if(s && typeof s === "object"){
+                streamUrl = s["1080p"] || s["720p"] || s["540p"] || s["480p"] || s["360p"] || s["240p"] || "";
+                if(streamUrl) break;
+            }
+        }
+    }
+
+    let expires = "";
+    if(m.auto_streams && typeof m.auto_streams === "object"){
+        const langs = Object.keys(m.auto_streams);
+        for(let i=0;i<langs.length;i++){
+            const e = m.auto_streams[langs[i]] && m.auto_streams[langs[i]].expires;
+            if(e){ expires = e; break; }
+        }
+    }
+
+    return {
+        match_id:     m.match_id || m.id || "",
+        title:        m.title || m.match_name || "Match",
+        match_name:   m.match_name || m.title || "Match",
+        tournament:   m.tournament || m.event_name || "",
+        event_name:   m.event_name || m.tournament || "",
+        category:     m.category || "",
+        status:       m.status || "",
+        startTime:    m.startTime || m.start_time || "",
+        image:        m.image || m.src || "",
+        src:          m.image || m.src || "",
+        language:     m.language || "ENGLISH",
+        adfree_url:   streamUrl,
+        dai_url:      streamUrl,
+        streams:      m.streams || {},
+        auto_streams: m.auto_streams || {},
+        headers:      m.headers || {},
+        expires:      expires
+    };
+}
+
+/* ================================
    GET MATCH — try data handed off from index.html first,
    fall back to fetching the JSON if it's missing or stale.
 ================================ */
@@ -1076,7 +1125,8 @@ async function getMatch(){
         const cached = sessionStorage.getItem("cxp_match_" + matchId);
         if (cached) {
             console.log("Using match data handed off from index page");
-            return JSON.parse(cached);
+            const parsed = normalizeMatch(JSON.parse(cached));
+            if(parsed && parsed.adfree_url) return parsed;
         }
     } catch (_) { /* fall through to fetch */ }
 
@@ -1094,16 +1144,29 @@ async function getMatch(){
     const data = await response.json();
     const matches = Array.isArray(data.matches) ? data.matches : [];
 
-    const match = matches.find(function(m){
+    const rawMatch = matches.find(function(m){
         return String(m.match_id).toLowerCase() === String(matchId).toLowerCase();
     });
 
-    if(!match){
+    if(!rawMatch){
         throw new Error("Match not found: " + matchId);
     }
 
+    const match = normalizeMatch(rawMatch);
     console.log("Match found:", match);
     return match;
+}
+
+/* ================================
+   APPLY MATCH HEADERS to HLS.js
+   (Sportlink HLS URLs need the Referer/UA from the JSON)
+================================ */
+function hlsHeadersFor(match){
+    const h = match.headers || {};
+    const headers = {};
+    if(h["User-Agent"]) headers["User-Agent"] = h["User-Agent"];
+    if(h["Referer"])    headers["Referer"]    = h["Referer"];
+    return headers;
 }
 
 /* ================================
@@ -1119,6 +1182,12 @@ async function initPlayer(){
         }
 
         console.log("Stream URL:", streamUrl);
+        if(match.expires){
+            const expMs = Number(match.expires) * 1000;
+            if(Number.isFinite(expMs) && expMs < Date.now()){
+                console.warn("Stream token already expired at", new Date(expMs));
+            }
+        }
 
         /* NATIVE HLS */
         if(video.canPlayType("application/vnd.apple.mpegurl")){
@@ -1157,7 +1226,14 @@ async function initPlayer(){
             liveMaxLatencyDurationCount:6,
             manifestLoadingMaxRetry:5,
             levelLoadingMaxRetry:5,
-            fragLoadingMaxRetry:5
+            fragLoadingMaxRetry:5,
+            // Sportlink HLS endpoints require the Referer/UA from the JSON
+            xhrSetup: function(xhr){
+                const h = hlsHeadersFor(match);
+                Object.keys(h).forEach(function(k){
+                    try { xhr.setRequestHeader(k, h[k]); } catch(_) {}
+                });
+            }
         });
 
         hls.attachMedia(video);
