@@ -456,7 +456,7 @@ a { color: inherit; }
 </footer>
 
 <script>
-const DATA_URL = "https://raw.githubusercontent.com/drmlive/fancode-live-events/refs/heads/main/fancode.json";
+const DATA_URL = "https://sportlink-fancode10.pages.dev/fan.json";
 const PLAYER_URL = "fcplay.html?id=";
 const FALLBACK_IMG = "https://www.fancode.com/skillup-uploads/cms-media/Cricket_Fallback_Old_match-card.jpg";
 
@@ -494,6 +494,43 @@ function formatDate(time) {
 }
 function isLive(m) { return String(m.status || "").toUpperCase() === "LIVE"; }
 
+/* Normalize Sportlink JSON into the shape this page already renders */
+function normalizeMatch(m) {
+  if (!m || typeof m !== "object") return null;
+
+  // Pick a playable HLS: streams.primary first, then any auto_streams language
+  let streamUrl = (m.streams && m.streams.primary) ? m.streams.primary : "";
+  if (!streamUrl && m.auto_streams && typeof m.auto_streams === "object") {
+    const langs = Object.keys(m.auto_streams);
+    for (let i = 0; i < langs.length; i++) {
+      const s = m.auto_streams[langs[i]] && m.auto_streams[langs[i]].streams;
+      if (s && typeof s === "object") {
+        streamUrl = s["1080p"] || s["720p"] || s["540p"] || s["480p"] || s["360p"] || s["240p"] || "";
+        if (streamUrl) break;
+      }
+    }
+  }
+
+  return {
+    match_id:     m.match_id || m.id || "",
+    title:        m.title || m.match_name || "Match",
+    match_name:   m.match_name || m.title || "Match",
+    tournament:   m.tournament || m.event_name || "",
+    event_name:   m.event_name || m.tournament || "",
+    category:     m.category || "",
+    status:       m.status || "",
+    startTime:    m.startTime || m.start_time || "",
+    image:        m.image || m.src || FALLBACK_IMG,
+    src:          m.image || m.src || FALLBACK_IMG,
+    language:     m.language || "ENGLISH",
+    adfree_url:   streamUrl,
+    dai_url:      streamUrl,
+    streams:      m.streams || {},
+    auto_streams: m.auto_streams || {},
+    headers:      m.headers || {}
+  };
+}
+
 function goToMatch(matchId) {
   const match = allMatches.find(m => String(m.match_id).toLowerCase() === String(matchId).toLowerCase());
   if (!match) { alert("Match not found"); return; }
@@ -513,14 +550,14 @@ function renderHero(match) {
       </div>`;
     return;
   }
-  const img = match.src || FALLBACK_IMG;
+  const img = match.image || FALLBACK_IMG;
   heroEl.innerHTML = `
     <div class="hero">
       <div class="hero-bg" style="background-image:url('${escapeHtml(img)}')"></div>
       <div class="hero-content">
         <span class="live-pill"><span class="live-dot"></span> Live now</span>
         <h1 class="hero-title">${escapeHtml(match.match_name || match.title || "Match")}</h1>
-        <p class="hero-meta">${escapeHtml(match.event_name || "")}${match.title ? " · " + escapeHtml(match.title) : ""}</p>
+        <p class="hero-meta">${escapeHtml(match.tournament || "")}${match.category ? " · " + escapeHtml(match.category) : ""}</p>
         <button class="watch-btn" data-id="${escapeHtml(match.match_id)}">
           <i class="fas fa-play"></i> Watch now
         </button>
@@ -537,11 +574,11 @@ function renderLiveGrid(matches) {
       ${matches.map(m => `
         <div class="match-card">
           <div class="card-img-wrap">
-            <img class="card-img" src="${escapeHtml(m.src || FALLBACK_IMG)}" loading="lazy">
+            <img class="card-img" src="${escapeHtml(m.image || FALLBACK_IMG)}" loading="lazy">
             <span class="card-badge"><span class="live-dot"></span> Live</span>
           </div>
           <div class="card-body">
-            <p class="card-event">${escapeHtml(m.event_name || "")}</p>
+            <p class="card-event">${escapeHtml(m.tournament || "")}</p>
             <h3 class="card-title">${escapeHtml(m.match_name || m.title || "Match")}</h3>
             <p class="card-time">${formatDate(m.startTime)}</p>
             <button class="card-watch" data-id="${escapeHtml(m.match_id)}"><i class="fas fa-play"></i> Watch now</button>
@@ -561,10 +598,10 @@ function renderUpcoming(matches) {
     <div class="upcoming-list">
       ${matches.map(m => `
         <div class="upcoming-row">
-          <img class="row-thumb" src="${escapeHtml(m.src || FALLBACK_IMG)}" loading="lazy">
+          <img class="row-thumb" src="${escapeHtml(m.image || FALLBACK_IMG)}" loading="lazy">
           <div class="row-body">
             <p class="row-title">${escapeHtml(m.match_name || m.title || "Match")}</p>
-            <p class="row-meta">${escapeHtml(m.event_name || "")}</p>
+            <p class="row-meta">${escapeHtml(m.tournament || "")}</p>
           </div>
           <span class="row-time">${formatDate(m.startTime)}</span>
         </div>
@@ -579,7 +616,8 @@ async function loadMatches() {
     if (!res.ok) throw new Error("HTTP " + res.status);
 
     const data = await res.json();
-    allMatches = Array.isArray(data.matches) ? data.matches : [];
+    const raw = Array.isArray(data.matches) ? data.matches : [];
+    allMatches = raw.map(normalizeMatch).filter(Boolean);
 
     const live = allMatches.filter(isLive);
     const scheduled = allMatches.filter(m => !isLive(m));
